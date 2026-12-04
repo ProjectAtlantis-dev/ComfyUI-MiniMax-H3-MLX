@@ -1,0 +1,4 @@
+git+https://github.com/Argus-AiTeam/minimax-h3-mac.git
+torch
+numpy
+pillow
