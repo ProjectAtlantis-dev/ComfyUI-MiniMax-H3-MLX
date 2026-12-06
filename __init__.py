@@ -15,8 +15,63 @@ from typing_extensions import override
 
 import folder_paths
 from comfy_api.latest import ComfyExtension, io
+from minimax_h3_mlx import text_encoder as _minimax_text_encoder
 from minimax_h3_mlx.block_cache import BlockCacheConfig
 from minimax_h3_mlx.pipeline import MiniMaxH3Pipeline
+from mlx_vlm.models.qwen3_vl.language import LanguageModel as _Qwen3VLLanguageModel
+from mlx_vlm.models.qwen3_vl.qwen3_vl import masked_scatter as _mlx_vlm_masked_scatter
+
+
+def _patch_text_encoder_vision_encode() -> None:
+    """Fix upstream minimax_h3_mlx mx.where broadcast failure when image tokens < sequence length."""
+
+    if getattr(_minimax_text_encoder.MiniMaxH3TextEncoder.encode, "_comfy_masked_scatter_patched", False):
+        return
+
+    def _encode_with_masked_scatter(self, prompt: str, images: list | None = None):
+        input_ids, token_tags, vision_inputs = self.build_request(prompt, images)
+
+        inputs_embeds = None
+        visual_pos_masks = None
+        deepstack_embeds = None
+        grid_thw = None
+
+        if vision_inputs is not None:
+            if self.vision is None:
+                raise ValueError("This encoder was built with `load_vision=False`; it cannot take images.")
+            pixel_values, grid_np = vision_inputs
+            grid_thw = mx.array(grid_np.astype(np.int32))
+            hidden, deepstack_embeds = self.vision(
+                mx.array(pixel_values).astype(self.dtype), grid_thw, output_hidden_states=True
+            )
+            inputs_embeds = self.language.embed_tokens(input_ids)
+            image_mask = input_ids == self.image_token_id
+            inputs_embeds = _mlx_vlm_masked_scatter(
+                inputs_embeds,
+                mx.broadcast_to(image_mask[..., None], inputs_embeds.shape),
+                hidden.astype(inputs_embeds.dtype),
+            )
+            visual_pos_masks = image_mask
+
+        position_ids, _ = _Qwen3VLLanguageModel.get_rope_index(
+            self, input_ids, image_grid_thw=grid_thw, video_grid_thw=None, attention_mask=None
+        )
+
+        hidden_states = self._hidden_states(
+            input_ids,
+            position_ids,
+            inputs_embeds=inputs_embeds,
+            visual_pos_masks=visual_pos_masks,
+            deepstack_visual_embeds=deepstack_embeds,
+        )
+        mx.eval(hidden_states)
+        return hidden_states, token_tags
+
+    _encode_with_masked_scatter._comfy_masked_scatter_patched = True
+    _minimax_text_encoder.MiniMaxH3TextEncoder.encode = _encode_with_masked_scatter
+
+
+_patch_text_encoder_vision_encode()
 
 MinimaxH3PipelineType = io.Custom("MINIMAX_H3_MLX_PIPELINE")
 
