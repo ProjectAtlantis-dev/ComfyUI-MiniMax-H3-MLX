@@ -15,8 +15,10 @@ from typing_extensions import override
 
 import folder_paths
 from comfy_api.latest import ComfyExtension, io
+from minimax_h3_mlx import dit as _minimax_dit
 from minimax_h3_mlx import text_encoder as _minimax_text_encoder
 from minimax_h3_mlx.block_cache import BlockCacheConfig
+from minimax_h3_mlx.forward_profile import profiled_call as _profiled_call
 from minimax_h3_mlx.pipeline import MiniMaxH3Pipeline
 from mlx_vlm.models.qwen3_vl.language import LanguageModel as _Qwen3VLLanguageModel
 from mlx_vlm.models.qwen3_vl.qwen3_vl import masked_scatter as _mlx_vlm_masked_scatter
@@ -72,6 +74,128 @@ def _patch_text_encoder_vision_encode() -> None:
 
 
 _patch_text_encoder_vision_encode()
+
+
+def _chunked_sdpa(
+    q: mx.array,
+    k: mx.array,
+    v: mx.array,
+    *,
+    scale: float,
+    mask: mx.array | None = None,
+    heads_per_group: int = 8,
+    query_chunk_size: int = 8192,
+) -> mx.array:
+    """Evaluate SDPA in small head/query Metal command buffers to avoid macOS GPU watchdog timeouts."""
+
+    total_heads = int(q.shape[1])
+    seq_len = int(q.shape[2])
+    head_outputs: list[mx.array] = []
+    for head_start in range(0, total_heads, heads_per_group):
+        head_stop = min(head_start + heads_per_group, total_heads)
+        group_mask = _minimax_dit._sdpa_headgroup_mask(mask, total_heads, head_start, head_stop)
+        qh = q[:, head_start:head_stop, :, :]
+        kh = k[:, head_start:head_stop, :, :]
+        vh = v[:, head_start:head_stop, :, :]
+        if group_mask is None and seq_len > query_chunk_size:
+            q_outputs: list[mx.array] = []
+            for q_start in range(0, seq_len, query_chunk_size):
+                q_stop = min(q_start + query_chunk_size, seq_len)
+                chunk = mx.fast.scaled_dot_product_attention(
+                    qh[:, :, q_start:q_stop, :],
+                    kh,
+                    vh,
+                    scale=scale,
+                    mask=None,
+                )
+                mx.eval(chunk)
+                q_outputs.append(chunk)
+            head_outputs.append(mx.concatenate(q_outputs, axis=2))
+        else:
+            chunk = mx.fast.scaled_dot_product_attention(qh, kh, vh, scale=scale, mask=group_mask)
+            mx.eval(chunk)
+            head_outputs.append(chunk)
+    return head_outputs[0] if len(head_outputs) == 1 else mx.concatenate(head_outputs, axis=1)
+
+
+def _patch_dit_chunked_sdpa() -> None:
+    """Split large DiT SDPA calls across Metal command buffers to prevent macOS interactivity watchdogs."""
+
+    orig_call = _minimax_dit.Attention.__call__
+    if getattr(orig_call, "_comfy_chunked_sdpa_patched", False):
+        return
+
+    def _attention_call(
+        self,
+        x: mx.array,
+        rotary: tuple[mx.array, mx.array] | None = None,
+        mask: mx.array | None = None,
+        lora=None,
+    ) -> mx.array:
+        B, S, _ = x.shape
+        if S <= 4096:
+            return orig_call(self, x, rotary=rotary, mask=mask, lora=lora)
+
+        fused_rotary = False
+        if rotary is not None and self.use_qkv_rmsnorm_rotary_sdpa_metal_candidate and lora is None:
+            q, k, v = self._qkv_rmsnorm_rotary_sdpa_tensors(x, rotary)
+            fused_rotary = True
+        else:
+            q, k, v = self._qkv_sdpa_tensors(x, lora=lora)
+
+        if rotary is not None and not fused_rotary:
+            if self.use_rotary_qk_metal_candidate and lora is None:
+                q, k = _profiled_call(
+                    "attention.rotary_qk_metal",
+                    "attention_sdpa",
+                    lambda: _minimax_dit.apply_rotary_qk_metal(q, k, *rotary),
+                    metadata={"sequence_length": S},
+                )
+            else:
+                q, k = _profiled_call(
+                    "attention.rotary_qk",
+                    "attention_sdpa",
+                    lambda: (_minimax_dit.apply_rotary(q, *rotary), _minimax_dit.apply_rotary(k, *rotary)),
+                    metadata={"sequence_length": S},
+                )
+
+        q, k, v = self._pre_sdpa_inputs(q, k, v, lora=lora)
+        out = _profiled_call(
+            "attention.sdpa",
+            "attention_sdpa",
+            lambda: _chunked_sdpa(q, k, v, scale=self.scale, mask=mask),
+            metadata={"sequence_length": S, "heads": self.heads},
+        )
+        if self.use_sdpa_out_layout_metal_candidate and lora is None:
+            out = _profiled_call(
+                "attention.sdpa_out_layout_metal",
+                "attention_sdpa",
+                lambda: _minimax_dit.sdpa_out_to_bshd_metal(out),
+                metadata={"sequence_length": S},
+            )
+        else:
+            out = _profiled_call(
+                "attention.sdpa_out_layout",
+                "attention_sdpa",
+                lambda: out.transpose(0, 2, 1, 3).reshape(B, S, self.heads * self.head_dim),
+                metadata={"sequence_length": S},
+            )
+        projected = _profiled_call(
+            "attention.out_projection",
+            "linear_projection",
+            lambda: self._out_project(out.astype(x.dtype), lora=lora),
+            metadata={"sequence_length": S, "input_features": self._inner, "output_features": self._hidden},
+        )
+        if lora is None:
+            return projected
+        target = "attn.out_proj" if lora.has("attn.out_proj") else "attn.to_out.0"
+        return projected + lora.apply(target, out)
+
+    _attention_call._comfy_chunked_sdpa_patched = True
+    _minimax_dit.Attention.__call__ = _attention_call
+
+
+_patch_dit_chunked_sdpa()
 
 MinimaxH3PipelineType = io.Custom("MINIMAX_H3_MLX_PIPELINE")
 
