@@ -1,0 +1,81 @@
+{
+  "1": {
+    "class_type": "MiniMaxH3MLXLoader",
+    "inputs": {
+      "checkpoint_dir": "MiniMax-H3/FL2VA",
+      "transformer_dir": "MiniMax-H3-MLX-Argus-Calibrated-INT8",
+      "text_encoder_dir": "",
+      "turbo_lora_path": "MiniMax-H3-Turbo-v4-step600-EMA-MLX",
+      "turbo_lora_alpha": 0.0,
+      "turbo_lora_scale": 1.0,
+      "load_vision": true,
+      "stream_blocks": false,
+      "stream_block_group_size": 50,
+      "sigma_shift_video": 0.0,
+      "sigma_shift_audio": 0.0
+    },
+    "_meta": {
+      "title": "MiniMax H3 MLX Loader"
+    }
+  },
+  "2": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "example.png"
+    },
+    "_meta": {
+      "title": "Load First Frame"
+    }
+  },
+  "3": {
+    "class_type": "MiniMaxH3MLXGenerate",
+    "inputs": {
+      "pipeline": ["1", 0],
+      "first_frame": ["2", 0],
+      "prompt": "A cinematic shot with smooth natural motion and realistic ambient audio",
+      "duration_seconds": 5.0,
+      "steps": 5,
+      "seed": 42,
+      "width": 1344,
+      "height": 768,
+      "aspect_width": 16,
+      "aspect_height": 9,
+      "keep_adaln": true,
+      "block_cache": false,
+      "block_cache_threshold": 0.12,
+      "block_cache_depth": 0.75,
+      "block_cache_max_consecutive": 2,
+      "cache_text_conditioning": false
+    },
+    "_meta": {
+      "title": "MiniMax H3 MLX Generate"
+    }
+  },
+  "4": {
+    "class_type": "CreateVideo",
+    "inputs": {
+      "images": ["3", 0],
+      "fps": ["3", 2],
+      "audio": ["3", 1],
+      "bit_depth": "auto",
+      "color_space": "sRGB",
+      "chroma_subsampling": "auto",
+      "codec": "none"
+    },
+    "_meta": {
+      "title": "Create Video"
+    }
+  },
+  "5": {
+    "class_type": "SaveVideo",
+    "inputs": {
+      "video": ["4", 0],
+      "filename_prefix": "video/MiniMaxH3_MLX",
+      "format": "mp4",
+      "codec": "auto"
+    },
+    "_meta": {
+      "title": "Save Video"
+    }
+  }
+}
