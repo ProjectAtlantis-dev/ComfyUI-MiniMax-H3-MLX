@@ -13,7 +13,7 @@ ComfyUI custom nodes wrapping [`Argus-AiTeam/minimax-h3-mac`](https://github.com
 
 ```bash
 cd ComfyUI/custom_nodes
-git clone https://github.com/vamanetta/ComfyUI-MiniMax-H3-MLX.git
+git clone https://github.com/ProjectAtlantis-dev/ComfyUI-MiniMax-H3-MLX.git
 ```
 
 2. Install dependencies into ComfyUI's Python environment (Apple Silicon macOS):

@@ -1,0 +1,17 @@
+[project]
+name = "comfyui-minimax-h3-mlx"
+description = "ComfyUI custom nodes for running MiniMax-H3 joint video and stereo audio generation natively on Apple Silicon via MLX."
+version = "0.1.0"
+license = { file = "LICENSE" }
+dependencies = ["torch", "numpy", "pillow"]
+
+[project.urls]
+Repository = "https://github.com/ProjectAtlantis-dev/ComfyUI-MiniMax-H3-MLX"
+"Bug Tracker" = "https://github.com/ProjectAtlantis-dev/ComfyUI-MiniMax-H3-MLX/issues"
+Upstream = "https://github.com/Argus-AiTeam/minimax-h3-mac"
+
+[tool.comfy]
+PublisherId = "projectatlantis"
+DisplayName = "ComfyUI MiniMax-H3 MLX"
+Icon = ""
+includes = []
